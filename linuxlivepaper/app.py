@@ -354,6 +354,12 @@ class Square(Gtk.Widget):
         return side, side, -1, -1
 
 
+def drag_content(item):
+    """What dragging an item out of the app hands to the drop target: its file(s), a live image being still + video."""
+    files = [Gio.File.new_for_path(p) for p in dict.fromkeys((item.path, item.motion))]
+    return Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_list(files))
+
+
 class Tile(Gtk.Overlay):
     """Square photo-grid tile, 1 px apart from its neighbours (iOS Photos look); the picture is an overlay so
     its natural size never stretches the row. Hovering plays the item muted; right-click opens the item menu."""
@@ -375,6 +381,11 @@ class Tile(Gtk.Overlay):
         menu = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         menu.connect("pressed", lambda _g, _n, x, y: self.obj and on_menu(self, x, y, self.obj.item))
         self.add_controller(menu)
+        drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
+        drag.connect("prepare", lambda *_: drag_content(self.obj.item)
+                     if self.obj and library.load_config().get("drag_out", True) else None)
+        drag.connect("drag-begin", lambda s, _d: s.set_icon(Gtk.WidgetPaintable.new(self.pic), 20, 20))
+        self.add_controller(drag)
         self.check = Gtk.Image(icon_name="object-select-symbolic", css_classes=["check"], halign=Gtk.Align.START,
                                valign=Gtk.Align.START, visible=False)
         self.add_overlay(self.check)
@@ -470,14 +481,27 @@ class LiveView(Gtk.Overlay):
                                  on_idle=self._idle,
                                  style=library.get_meta(item.path).get("transition", DEFAULT_STYLE))
         self.set_child(self.canvas)
-        press = Gtk.GestureClick()
-        press.connect("pressed", lambda *_: self.play())
+        press = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        press.connect("pressed", self._pressed)
         press.connect("released", lambda *_: self.release())
         press.connect("cancel", lambda *_: self.release())
         self.add_controller(press)
 
     def _idle(self):
         self.on_live(False)
+
+    def _pressed(self, _g, n, *_):
+        if self.canvas.loop:  # any click ends autoplay
+            self.set_loop(False)
+        elif n == 2:  # double-click: autoplay and loop
+            self.set_loop(True)
+        else:
+            self.play()
+
+    def set_loop(self, on):
+        self.on_held(False)
+        self.on_live(on)
+        self.canvas.set_loop(on)
 
     def play(self):
         self.on_held(True)
@@ -576,8 +600,18 @@ class Viewer(Adw.NavigationPage):
         motion.connect("leave", lambda *_: self._set_top(False))
         self.add_controller(motion)
         dbl = Gtk.GestureClick()
-        dbl.connect("pressed", lambda _g, n, *_: n == 2 and win.activate_action("win.fullscreen"))
+        # a live image uses double-click for autoplay; fullscreen is still F / F11 / the header button
+        dbl.connect("pressed", lambda _g, n, *_: n == 2 and not isinstance(self.view, LiveView)
+                    and win.activate_action("win.fullscreen"))
         self.frame.add_controller(dbl)
+        rc = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        rc.connect("pressed", self._menu)
+        self.frame.add_controller(rc)
+        self._space_down, self._space_t = False, 0
+        self.drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
+        self.drag.connect("prepare", self._drag_prepare)
+        self.drag.connect("drag-begin", lambda s, _d: s.set_icon(Gtk.WidgetPaintable.new(self.stack), 20, 20))
+        self.frame.add_controller(self.drag)
         self._fs_id = win.connect("notify::fullscreened", lambda *_: self._fullscreen_changed())
         self.connect("hidden", lambda *_: (self._stop(), setattr(self, "hide_cursor", False), self._cursor()))
         self.connect("destroy", lambda *_: win.disconnect(self._fs_id))
@@ -686,8 +720,17 @@ class Viewer(Adw.NavigationPage):
             else:
                 self.get_ancestor(Adw.NavigationView).pop()
         elif keyval == Gdk.KEY_space and isinstance(self.view, LiveView):
-            if not self.view.canvas.is_live():  # ignore key auto-repeat
+            if self._space_down:  # ignore key auto-repeat
+                return True
+            self._space_down = True
+            now = GLib.get_monotonic_time()
+            if self.view.canvas.loop:
+                self.view.set_loop(False)
+            elif now - self._space_t < 400_000:  # double-tap: autoplay and loop
+                self.view.set_loop(True)
+            else:
                 self.view.play()
+            self._space_t = now
         elif keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
             self.zoom(ZOOM_STEP)
         elif keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
@@ -707,8 +750,24 @@ class Viewer(Adw.NavigationPage):
         self.grab_focus()
 
     def _key_up(self, _c, keyval, *_):
-        if keyval == Gdk.KEY_space and isinstance(self.view, LiveView):
-            self.view.release()
+        if keyval == Gdk.KEY_space:
+            self._space_down = False
+            if isinstance(self.view, LiveView):
+                self.view.release()
+
+    def _menu(self, _g, _n, x, y):
+        self.win.ctx_item = self.objs[self.index].item
+        menu = Gio.Menu()
+        menu.append("Open Item Location", "win.show-in-files")
+        menu.append("Open in Application…", "win.open-with")
+        self.win._popup(self.frame, x, y, menu)
+
+    def _drag_prepare(self, *_):
+        if not library.load_config().get("drag_out", True):
+            return None
+        if isinstance(self.view, ZoomPicture) and self.view.z > 1:  # dragging pans a zoomed picture
+            return None
+        return drag_content(self.objs[self.index].item)
 
     def zoom(self, factor):
         """Buttons/keys zoom about the centre; None = back to fit."""
@@ -1109,6 +1168,10 @@ class Window(Adw.ApplicationWindow):
         sel_add.connect("activate", lambda _a, v: self._sel_add_to(library.get_collection(v.get_string())))
         self.add_action(sel_add)
         self.ctx_item = self.ctx_collection = None
+        library.library_dir()
+        if library.FELL_BACK:
+            GLib.idle_add(lambda: self.toast(f"Library folder {library.FELL_BACK} not found; using "
+                                             f"{library.DEFAULT_LIBRARY} until it's back") and False)
         app.set_accels_for_action("win.fullscreen", ["F11"])
         self._chrome_id = 0
         self.connect("notify::fullscreened", lambda *_: (self._fullscreen_icon(), self._chrome()))
@@ -1662,6 +1725,10 @@ class Window(Adw.ApplicationWindow):
                               "pointer is over them", active=library.load_config().get("hover_play", True))
         hover.connect("notify::active", lambda w, _p: library.set_pref("hover_play", w.get_active()))
         gallery.add(hover)
+        drag = Adw.SwitchRow(title="Drag items out", subtitle="Drag a gallery tile or the viewed item onto the "
+                             "desktop, a file manager or another app", active=library.load_config().get("drag_out", True))
+        drag.connect("notify::active", lambda w, _p: library.set_pref("drag_out", w.get_active()))
+        gallery.add(drag)
         for key, tab in (("all_shows_collected", "All"), ("live_shows_collected", "Live")):
             row = Adw.SwitchRow(title=f"Show collection items in {tab}", active=library.load_config().get(key, True),
                                 subtitle="Items you added to a collection also appear in this tab" if tab == "All"

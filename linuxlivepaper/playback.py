@@ -144,6 +144,7 @@ class LiveCanvas(Gtk.Widget):
         super().__init__(hexpand=True, vexpand=True, overflow=Gtk.Overflow.HIDDEN)
         self.still, self.path, self.on_idle, self.style = still, motion_path, on_idle, style
         self.stream = None
+        self.loop = False  # autoplay and loop (double-click / double-tap Space) until stopped
         self.p, self.target = 0.0, 0.0
         self.tick_id = 0
         self.last = None
@@ -152,20 +153,31 @@ class LiveCanvas(Gtk.Widget):
     def press(self):
         if self.stream is None or self.stream.get_ended():
             self._drop_stream()
-            self.stream = media_file(self.path, muted=False)
+            self.stream = media_file(self.path, muted=False, loop=self.loop)
             self.stream.connect("invalidate-contents", lambda *_: self.queue_draw())
             self.stream.connect("notify::ended", lambda s, _: s.get_ended() and self.release())
             self.stream.play()
         self._animate_to(1.0)
 
     def release(self):
-        self._animate_to(0.0)
+        if not self.loop:
+            self._animate_to(0.0)
+
+    def set_loop(self, on):
+        self.loop = on
+        if self.stream:
+            self.stream.set_loop(on)
+        if on:
+            self.press()
+        else:
+            self.release()
 
     def is_live(self):
         return self.target > 0
 
     def stop(self):
         self.p = self.target = 0.0
+        self.loop = False
         self._drop_stream()
         self.queue_draw()
 

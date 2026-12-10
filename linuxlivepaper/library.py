@@ -15,6 +15,9 @@ DEFAULT_LIBRARY = Path.home() / "Videos" / "LinuxLivePaper"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "linuxlivepaper" / "config.json"
 
 
+FELL_BACK = None  # the saved library folder that couldn't be used the last time library_dir() ran
+
+
 def load_config():
     try:
         return json.loads(CONFIG.read_text())
@@ -23,8 +26,15 @@ def load_config():
 
 
 def library_dir():
+    global FELL_BACK
     d = Path(load_config().get("library", DEFAULT_LIBRARY))
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        FELL_BACK = None
+    except OSError:  # saved folder is gone (unplugged drive, deleted, no permission): use the default, keep the setting
+        FELL_BACK = d
+        d = DEFAULT_LIBRARY
+        d.mkdir(parents=True, exist_ok=True)
     return d
 
 
