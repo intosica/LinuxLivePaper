@@ -27,12 +27,17 @@ STYLES = {
 DEFAULT_STYLE = "blur"
 
 
-def media_file(path, muted=True, loop=False):
+def media_file(path, muted=True, loop=False, master=False):
     """Gtk.MediaFile that really honours `muted`. PipeWire restores the last mute state per app, so after a muted
     hover preview a fresh stream comes up muted at the sink while GTK still reports muted=False (and never re-sends
     it). Re-asserting the state once the pipeline is prepared fixes that."""
     m = Gtk.MediaFile.new_for_filename(path)
     m.set_loop(loop)
+    if master:  # the viewer's volume button: saved level + mute apply to what the user is watching
+        from . import library
+        cfg = library.load_config()
+        muted = muted or cfg.get("muted", False)
+        m.set_volume(cfg.get("volume", 1.0))
     m.set_muted(muted)
 
     def prepared(s, _):
@@ -153,7 +158,7 @@ class LiveCanvas(Gtk.Widget):
     def press(self):
         if self.stream is None or self.stream.get_ended():
             self._drop_stream()
-            self.stream = media_file(self.path, muted=False, loop=self.loop)
+            self.stream = media_file(self.path, muted=False, loop=self.loop, master=True)
             self.stream.connect("invalidate-contents", lambda *_: self.queue_draw())
             self.stream.connect("notify::ended", lambda s, _: s.get_ended() and self.release())
             self.stream.play()

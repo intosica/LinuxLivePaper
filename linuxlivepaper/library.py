@@ -49,6 +49,19 @@ def set_library_dir(path):
     set_pref("library", str(path))
 
 
+def favorite_names():
+    """Favorites are just a list of file names in config.json: items stay where they are (no folder, no copy), and
+    the name survives a move into a collection. ponytail: same name in two folders shares a star."""
+    return set(load_config().get("favorites", []))
+
+
+def toggle_favorite(item):
+    names, n = favorite_names(), Path(item.path).name
+    names.symmetric_difference_update({n})
+    set_pref("favorites", sorted(names))
+    return n in names
+
+
 META = ".linuxlivepaper.json"  # per-folder sidecar: {"<stem>": {"transition": "blur", ...}}
 
 

@@ -16,7 +16,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango  # 
 from . import effects, export, library, thumbs  # noqa: E402
 from .collage_page import CollagePage  # noqa: E402
 from .editor import EditorPage  # noqa: E402
-from .widgets import (ZOOM_MAX, ZOOM_STEP, FileBrowser, ZoomPicture, collection_dialog, icon_widget,  # noqa: E402
+from .widgets import (ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, FileBrowser, ZoomPicture, collection_dialog, icon_widget,  # noqa: E402
                      pick_icon)
 from .playback import DEFAULT_STYLE, STYLES, GifPlay, LiveCanvas, media_file, play_stream, release  # noqa: E402
 
@@ -165,8 +165,8 @@ def open_with(win, path):
 
 
 TABS = [("All", None), ("Live", "live"), ("Images", "image"), ("Videos", "video"),
-        ("Collections", "collections")]
-TAB_PREFS = {"image": "show_images", "video": "show_videos"}  # a tab the user switched off stays hidden
+        ("Favorites", "favorites"), ("Collections", "collections")]
+TAB_PREFS = {"image": "show_images", "video": "show_videos", "favorites": "show_favorites"}  # a tab the user switched off stays hidden
 CSS = """
 gridview.photos, gridview.photos > child { padding: 0; margin: 0; border-radius: 0; background: none; }
 .tile { background: alpha(@view_fg_color, 0.06); }
@@ -354,6 +354,20 @@ class Square(Gtk.Widget):
         return side, side, -1, -1
 
 
+def set_drag_icon(source, widget, max_px=120):
+    """Drag ghost: the widget scaled down to max_px, held by its centre so it rides the pointer."""
+    w, h = widget.get_width(), widget.get_height()
+    if w <= 0 or h <= 0:
+        return
+    k = min(1.0, max_px / max(w, h))
+    snap = Gtk.Snapshot()
+    snap.scale(k, k)
+    Gtk.WidgetPaintable.new(widget).snapshot(snap, w, h)
+    icon = snap.to_paintable(Graphene.Size().init(w * k, h * k))
+    if icon:
+        source.set_icon(icon, round(w * k / 2), round(h * k / 2))
+
+
 def drag_content(item):
     """What dragging an item out of the app hands to the drop target: its file(s), a live image being still + video."""
     files = [Gio.File.new_for_path(p) for p in dict.fromkeys((item.path, item.motion))]
@@ -384,7 +398,7 @@ class Tile(Gtk.Overlay):
         drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
         drag.connect("prepare", lambda *_: drag_content(self.obj.item)
                      if self.obj and library.load_config().get("drag_out", True) else None)
-        drag.connect("drag-begin", lambda s, _d: s.set_icon(Gtk.WidgetPaintable.new(self.pic), 20, 20))
+        drag.connect("drag-begin", lambda s, _d: set_drag_icon(s, self.pic, 96))
         self.add_controller(drag)
         self.check = Gtk.Image(icon_name="object-select-symbolic", css_classes=["check"], halign=Gtk.Align.START,
                                valign=Gtk.Align.START, visible=False)
@@ -551,6 +565,21 @@ class Viewer(Adw.NavigationPage):
         self.style_dd.set_tooltip_text("Press effect for this live image")
         self.style_dd.connect("notify::selected", self._style_changed)
         self.header.pack_end(self.style_dd)
+        self.vol_btn = Gtk.MenuButton(tooltip_text="Volume (double-click to mute)")
+        self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.05)
+        self.vol.set_size_request(150, -1)
+        self.vol.set_value(library.load_config().get("volume", 1.0))
+        self.vol.connect("value-changed", lambda s: (library.set_pref("volume", round(s.get_value(), 2)),
+                                                     library.set_pref("muted", False), self._apply_volume()))
+        self.vol_btn.set_popover(Gtk.Popover(child=self.vol))
+        self._vol_t = 0
+        vc = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        vc.connect("pressed", self._vol_click)
+        self.vol_btn.add_controller(vc)
+        self.header.pack_end(self.vol_btn)
+        self.star = Gtk.Button(css_classes=["flat"])
+        self.star.connect("clicked", lambda *_: self._star())
+        self.header.pack_end(self.star)
         self.menu_open = False  # the style popover is open: keep the header up while the pointer is in it
         pop = self.style_dd.get_last_child()
         while pop and not isinstance(pop, Gtk.Popover):
@@ -591,13 +620,13 @@ class Viewer(Adw.NavigationPage):
         self.tv = Adw.ToolbarView(content=self.frame)
         self.tv.add_top_bar(self.header)
         self.set_child(self.tv)
-        keys = Gtk.EventControllerKey()
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)  # capture: a focused header button would otherwise eat Space
         keys.connect("key-pressed", self._key)
         keys.connect("key-released", self._key_up)
         self.add_controller(keys)
         motion = Gtk.EventControllerMotion()
         motion.connect("motion", self._moved)
-        motion.connect("leave", lambda *_: self._set_top(False))
+        motion.connect("leave", lambda *_: (self._set_top(False), self.show_chrome(False)))
         self.add_controller(motion)
         dbl = Gtk.GestureClick()
         # a live image uses double-click for autoplay; fullscreen is still F / F11 / the header button
@@ -607,10 +636,10 @@ class Viewer(Adw.NavigationPage):
         rc = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         rc.connect("pressed", self._menu)
         self.frame.add_controller(rc)
-        self._space_down, self._space_t = False, 0
+        self._space_down, self._space_t, self._space_up = False, 0, 0
         self.drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
         self.drag.connect("prepare", self._drag_prepare)
-        self.drag.connect("drag-begin", lambda s, _d: s.set_icon(Gtk.WidgetPaintable.new(self.stack), 20, 20))
+        self.drag.connect("drag-begin", lambda s, _d: set_drag_icon(s, self.stack))
         self.frame.add_controller(self.drag)
         self._fs_id = win.connect("notify::fullscreened", lambda *_: self._fullscreen_changed())
         self.connect("hidden", lambda *_: (self._stop(), setattr(self, "hide_cursor", False), self._cursor()))
@@ -720,6 +749,10 @@ class Viewer(Adw.NavigationPage):
             else:
                 self.get_ancestor(Adw.NavigationView).pop()
         elif keyval == Gdk.KEY_space and isinstance(self.view, LiveView):
+            if self._space_up:  # X11 auto-repeat sends release+press back to back: the key never really went up
+                GLib.source_remove(self._space_up)
+                self._space_up = 0
+                return True
             if self._space_down:  # ignore key auto-repeat
                 return True
             self._space_down = True
@@ -741,6 +774,45 @@ class Viewer(Adw.NavigationPage):
             return False
         return True
 
+    def _vol_click(self, g, n, *_):
+        """One click opens the slider (after the double-click window), a double-click mutes/unmutes."""
+        g.set_state(Gtk.EventSequenceState.CLAIMED)  # the button must not toggle its popover itself
+        if self._vol_t:
+            GLib.source_remove(self._vol_t)
+            self._vol_t = 0
+        if n >= 2:
+            self.vol_btn.popdown()
+            library.set_pref("muted", not library.load_config().get("muted", False))
+            self._apply_volume()
+        else:
+            self._vol_t = GLib.timeout_add(Gtk.Settings.get_default().props.gtk_double_click_time,
+                                           lambda: (setattr(self, "_vol_t", 0), self.vol_btn.popup(), False)[2])
+
+    def _apply_volume(self):
+        cfg = library.load_config()
+        v, muted = cfg.get("volume", 1.0), cfg.get("muted", False)
+        if isinstance(self.view, LiveView):
+            m = self.view.canvas.stream
+        else:
+            m = self.view.get_media_stream() if isinstance(self.view, Gtk.Video) else None
+        if m:
+            m.set_volume(v)
+            m.set_muted(muted)
+        self.vol_btn.set_icon_name("audio-volume-muted-symbolic" if muted or v == 0 else
+                                   "audio-volume-low-symbolic" if v < 0.34 else
+                                   "audio-volume-medium-symbolic" if v < 0.67 else "audio-volume-high-symbolic")
+
+    def _star(self):
+        item = self.objs[self.index].item
+        library.toggle_favorite(item)
+        self._star_icon()
+        self.win.apply_view_prefs()
+
+    def _star_icon(self):
+        on = Path(self.objs[self.index].item.path).name in library.favorite_names()
+        self.star.set_icon_name("starred-symbolic" if on else "non-starred-symbolic")
+        self.star.set_tooltip_text("Remove from Favorites" if on else "Add to Favorites")
+
     def _style_changed(self, dd, _):
         if getattr(self, "_syncing", False) or not isinstance(self.view, LiveView):
             return
@@ -751,9 +823,15 @@ class Viewer(Adw.NavigationPage):
 
     def _key_up(self, _c, keyval, *_):
         if keyval == Gdk.KEY_space:
-            self._space_down = False
-            if isinstance(self.view, LiveView):
-                self.view.release()
+            def up():
+                self._space_up = 0
+                self._space_down = False
+                if isinstance(self.view, LiveView):
+                    self.view.release()
+                return False
+            if self._space_up:
+                GLib.source_remove(self._space_up)
+            self._space_up = GLib.timeout_add(40, up)  # a repeat's press arrives within a few ms and cancels this
 
     def _menu(self, _g, _n, x, y):
         self.win.ctx_item = self.objs[self.index].item
@@ -777,8 +855,9 @@ class Viewer(Adw.NavigationPage):
 
     def _zoomed(self, z):
         self.zoom_label.set_label(f"{round(z * 100)}%")
-        self.zoom_btns[0].set_sensitive(z > 1)
-        self.zoom_btns[1].set_sensitive(z > 1)
+        self.zoom_btns[0].set_sensitive(z > ZOOM_MIN)
+        self.zoom_btns[1].set_sensitive(z != 1)
+        self.show_chrome()  # wheel zooms don't move the pointer: restart the hide timer
         self.zoom_btns[2].set_sensitive(z < ZOOM_MAX)
 
     def go(self, step):
@@ -801,13 +880,16 @@ class Viewer(Adw.NavigationPage):
         self.set_title(item.name)
         self.make_btn.set_visible(item.kind in ("video", "gif"))  # a still has nothing to edit into a live image
         self.style_dd.set_visible(item.kind == "live")
+        self.vol_btn.set_visible(item.kind in ("live", "video"))
+        self._star_icon()
+        self._apply_volume()
         if item.kind == "live":
             view = LiveView(item, self._on_live, self._on_held)
         elif item.kind == "video":
             # plain video: Gtk.Video's own controls, no loop
             # GtkVideo has no autohide property (that one is GtkMediaControls'); passing it raised TypeError, so
             # every plain video failed to open in the viewer.
-            view = Gtk.Video(media_stream=media_file(item.path, muted=False, loop=False))
+            view = Gtk.Video(media_stream=media_file(item.path, muted=False, loop=False, master=True))
             view.get_media_stream().play()
         elif item.kind == "image":
             view = ZoomPicture(item.path, self._zoomed)
@@ -880,6 +962,7 @@ class MediaGrid(Gtk.Stack):
         # the All tab, Images and Videos all obey "show collection items in All"; Live has its own switch
         self.show_collected = {None: collected, "live": cfg.get("live_shows_collected", True),
                                "image": collected, "video": collected}
+        self.favs = library.favorite_names()
         self.show_kinds = {"image": cfg.get("show_images", True), "video": cfg.get("show_videos", True)}
 
     def _keep(self, o):
@@ -887,6 +970,8 @@ class MediaGrid(Gtk.Stack):
             return False
         if self.collection is None and o.in_collection and not self.show_collected.get(self.kind, True):
             return False
+        if self.kind == "favorites":
+            return Path(o.item.path).name in self.favs
         return self.kind is None or o.item.kind == self.kind
 
     def set_items(self, items):
@@ -1739,6 +1824,11 @@ class Window(Adw.ApplicationWindow):
                 self.apply_view_prefs()
             row.connect("notify::active", toggled)
             gallery.add(row)
+        fav = Adw.SwitchRow(title="Show Favorites", subtitle="A Favorites tab; star items in the viewer. "
+                            "Favorites stay in their own folders", active=library.load_config().get("show_favorites", True))
+        fav.connect("notify::active", lambda w, _p: (library.set_pref("show_favorites", w.get_active()),
+                                                     self.apply_view_prefs()))
+        gallery.add(fav)
         for key, what in (("show_images", "images"), ("show_videos", "videos")):
             row = Adw.SwitchRow(title=f"Show {what}", active=library.load_config().get(key, True),
                                 subtitle=f"Plain {what} in the gallery; its tab is hidden too when this is off")

@@ -13,7 +13,7 @@ It's inspired by the iOS app **intoLive**. Linux comes first; iPhone compatibili
   <img src="screenshots/gallery.png" alt="The LinuxLivePaper gallery: a grid of live images, a video and a GIF under the All / Live / Images / Videos / Collections tabs" width="1128">
 </p>
 
-> Version 1.0.0 — see [CHANGELOG.md](CHANGELOG.md).
+> Version 1.1.0 — see [CHANGELOG.md](CHANGELOG.md).
 
 ## Run
 ```bash
@@ -32,7 +32,7 @@ The first build compiles x264 + ffmpeg (a few minutes); later builds reuse `.fla
 ## Using it
 - The gallery shows your **LinuxLivePaper folder** (default `~/Videos/LinuxLivePaper`, recursive) as an
   iOS-Photos-style grid: square tiles, edge to edge, oldest at the top and newest at the bottom.
-  Change the folder in ☰ → *Preferences…* (library folder, GPU acceleration, preview size). Tabs at the top: **All · Live · Images · Videos · Collections**.
+  Change the folder in ☰ → *Preferences…* (library folder, GPU acceleration, preview size). Tabs at the top: **All · Live · Images · Videos · Favorites · Collections**.
 - Use the **− / +** buttons in the header to make tiles (or, on the Collections tab, collection icons) smaller or bigger. The two
   sizes are independent and remembered between runs; long lists scroll vertically.
 - Point at the **left edge of the window** and a small arrow appears — click it to slide a file browser over the grid:
@@ -63,7 +63,11 @@ The first build compiles x264 + ffmpeg (a few minutes); later builds reuse `.fla
   Location*. **Drag** a gallery tile or the viewed item onto the desktop or another app to copy it there
   (*Preferences → Gallery → Drag items out* turns this off). Use ←/→ to move
   between items and Esc to go back. The dropdown in the header picks the press effect
-  (Immersive blur, Zoom, Fade, Instant) for that live image.
+  (Immersive blur, Zoom, Fade, Instant) for that live image. The **speaker** button next to it sets the volume
+  (click for the slider, double-click to mute/unmute); it is remembered between runs. The **star** adds the item to
+  **Favorites** (a tab; *Preferences → Gallery → Show Favorites* turns it off). Favorites are only a record in the
+  config — items never move or copy. Stills and GIFs zoom from 25 % (smaller than the window) to 2000 %; the zoom
+  bar hides itself a few seconds after you stop or when the pointer leaves.
 - **+** → *Live Image from Video or GIF…* (or *Make Live Image* in the viewer) opens the editor on a video or GIF. Drag the yellow handles to trim,
   drag inside the selection to move it, and drag **COVER** to pick the still. Click to place the red playhead.
   Scroll to zoom, Shift+scroll to pan, and drag the overview strip to jump around long videos. Space plays the

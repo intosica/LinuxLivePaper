@@ -98,7 +98,7 @@ class FileBrowser(Gtk.Box):
             GLib.idle_add(lambda: gen == self.gen and pic.set_filename(path) and False)
 
 
-ZOOM_MAX, ZOOM_STEP = 20.0, 1.25  # ×20 of the fitted size; one wheel notch / button press = ×1.25
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.25, 20.0, 1.25  # of the fitted size; one wheel notch / button press = ×1.25
 
 
 def zoom_about(z, c, nz, p, size, base):
@@ -167,8 +167,9 @@ class ZoomPicture(Gtk.Widget):
         self.pic.allocate(max(1, round(bw)), max(1, round(bh)), -1, t)
 
     def zoom_by(self, factor, at=None):
-        """Zoom by factor about `at` (widget px; default the centre), between fit (1) and ZOOM_MAX."""
-        nz = min(max(self.z * factor, 1.0), ZOOM_MAX)
+        """Zoom by factor about `at` (widget px; default the centre), between ZOOM_MIN and ZOOM_MAX (fit = 1)."""
+        nz = min(max(self.z * factor, ZOOM_MIN), ZOOM_MAX)
+        nz = 1.0 if abs(nz - 1) < 1e-3 else nz  # snap back to fit after in/out round trips
         if nz == self.z:
             return
         w, h, bw, bh = self._base()
